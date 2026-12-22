@@ -1,9 +1,3 @@
-from fastapi import FastAPI
+from app.main import app
 
-# Create the FastAPI application
-app = FastAPI()
-
-# Define the first GET endpoint
-@app.get("/")
-def home():
-    return {"message": "Welcome to FastAPI"}
+__all__ = ["app"]
