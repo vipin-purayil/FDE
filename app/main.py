@@ -21,9 +21,9 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
 
 
 app = FastAPI(
-    title="EVABOT Employee Profile API",
-    version="0.1.0",
-    description="Week 1: health and authenticated, own-employee profile access.",
+    title="EVABOT Employee API",
+    version="1.0.0",
+    description="Version 1 EVABOT employee profile, policy and holiday API.",
     lifespan=lifespan,
 )
 app.middleware("http")(request_logging)

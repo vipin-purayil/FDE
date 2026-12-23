@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.security import create_access_token
 from app.db import get_session
 from app.main import app
@@ -28,7 +28,7 @@ def test_profile_contract_and_manager_name(client: TestClient, headers: dict[str
         "email": "priya.shah@example.test",
         "job_title": "Software Engineer",
         "department": "Engineering",
-        "country_code": "IN",
+        "country_code": "IND",
         "location": "Bengaluru",
         "reporting_manager": "Alex Morgan",
     }
@@ -172,3 +172,102 @@ def test_logs_do_not_contain_profile_tokens_or_query_values(
     ]:
         assert value not in caplog.text
         assert value not in rejected.text
+
+
+def test_policies_are_country_scoped_and_paginated(
+    client: TestClient, headers: dict[str, str]
+) -> None:
+    response = client.get("/policies?limit=10&offset=0", headers=headers)
+    assert response.status_code == 200
+    assert response.headers["X-API-Version"] == "1"
+    body = response.json()
+    assert body["limit"] == 10
+    assert body["offset"] == 0
+    assert body["total"] >= 2
+    assert {policy["code"] for policy in body["items"]} >= {
+        "GLOBAL-SECURITY",
+        "IN-HOLIDAY",
+    }
+    assert all(policy["country_code"] in {None, "IND"} for policy in body["items"])
+
+
+def test_holidays_are_country_scoped_and_support_year(
+    client: TestClient, headers: dict[str, str]
+) -> None:
+    response = client.get("/holidays?limit=10&offset=0&year=2026", headers=headers)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["total"] == 2
+    assert [holiday["name"] for holiday in body["items"]] == [
+        "Republic Day",
+        "Independence Day",
+    ]
+    assert all(holiday["country_code"] == "IND" for holiday in body["items"])
+
+
+def test_routes_are_not_duplicated_with_version_prefix(
+    client: TestClient, headers: dict[str, str]
+) -> None:
+    paths = client.get("/openapi.json").json()["paths"]
+    assert set(paths) == {"/", "/health", "/me/profile", "/policies", "/holidays", "/dev/token"}
+    for path in ("/v1/", "/v1/health", "/v1/me/profile", "/v1/policies", "/v1/holidays"):
+        assert client.get(path, headers=headers).status_code == 404
+
+
+@pytest.mark.parametrize("path", ["/policies", "/holidays"])
+def test_hr_routes_require_authentication(client: TestClient, path: str) -> None:
+    response = client.get(path)
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthorized"
+
+
+def test_dev_token_endpoint_disabled_by_default(client: TestClient) -> None:
+    response = client.post("/dev/token", json={"employee_id": "EMP001"})
+    assert response.status_code == 404
+    assert "access_token" not in response.json()
+
+
+@pytest.mark.parametrize("employee_id", ["EMP001", "EMP002"])
+def test_dev_token_authenticates_selected_employee(
+    client: TestClient,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    employee_id: str,
+) -> None:
+    monkeypatch.setenv("ENABLE_DEV_TOKEN_ENDPOINT", "true")
+    get_settings.cache_clear()
+    with caplog.at_level(logging.INFO, logger="evabot"):
+        response = client.post("/dev/token", json={"employee_id": employee_id})
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"access_token", "token_type", "expires_in"}
+    assert body["token_type"] == "bearer"
+    assert body["expires_in"] == settings.token_expire_minutes * 60
+    assert response.headers["Cache-Control"] == "no-store"
+    assert body["access_token"] not in caplog.text
+    assert employee_id not in caplog.text
+    profile = client.get("/me/profile", headers={"Authorization": f"Bearer {body['access_token']}"})
+    assert profile.status_code == 200
+    assert profile.json()["employee_id"] == employee_id
+
+
+@pytest.mark.parametrize(
+    "payload,status",
+    [
+        ({"employee_id": "UNKNOWN"}, 404),
+        ({}, 422),
+        ({"employee_id": ""}, 422),
+        ({"employee_id": " EMP001 "}, 422),
+        ({"employee_id": "X" * 33}, 422),
+        ({"employee_id": "EMP001", "extra": "private-value"}, 422),
+    ],
+)
+def test_dev_token_rejects_unknown_or_invalid_employee(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, payload: dict[str, str], status: int
+) -> None:
+    monkeypatch.setenv("ENABLE_DEV_TOKEN_ENDPOINT", "true")
+    get_settings.cache_clear()
+    response = client.post("/dev/token", json=payload)
+    assert response.status_code == status
+    assert "access_token" not in response.json()

@@ -4,10 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "evabot-api"
-version = "0.1.0"
-description = "Week 1 EVABOT employee profile API"
+version = "1.0.0"
+description = "Week 2 EVABOT enterprise employee API"
 requires-python = ">=3.11"
 dependencies = [
+    "alembic>=1.14,<2",
     "fastapi>=0.115.6,<1",
     "uvicorn>=0.34,<1",
     "sqlmodel>=0.0.24,<0.1",

@@ -53,6 +53,7 @@ async def request_logging(request: Request, call_next: RequestResponseEndpoint) 
         response.headers["X-Request-ID"] = request.state.request_id
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-API-Version"] = "1"
         return response
     finally:
         route = request.scope.get("route")

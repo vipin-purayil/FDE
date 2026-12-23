@@ -10,6 +10,6 @@ class Employee(SQLModel, table=True):
     email: str = Field(max_length=254)
     job_title: str = Field(max_length=100)
     department: str = Field(max_length=100)
-    country_code: str = Field(max_length=2)
+    country_code: str = Field(max_length=3)
     location: str = Field(max_length=100)
     manager_id: int | None = Field(default=None, foreign_key="employees.id")

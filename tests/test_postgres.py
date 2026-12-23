@@ -2,6 +2,10 @@ import os
 from uuid import uuid4
 
 import pytest
+from alembic import command
+from alembic.autogenerate import compare_metadata
+from alembic.config import Config
+from alembic.migration import MigrationContext
 from fastapi.testclient import TestClient
 from sqlalchemy.schema import CreateSchema, DropSchema
 from sqlmodel import Session, SQLModel, create_engine
@@ -18,7 +22,7 @@ from app.main import app
     reason="Set TEST_DATABASE_URL to run the real PostgreSQL integration test",
 )
 def test_postgresql_storage_and_profile(
-    settings: Settings, monkeypatch: pytest.MonkeyPatch
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, migration_config: Config
 ) -> None:
     url = os.environ["TEST_DATABASE_URL"]
     if not url.startswith("postgresql+psycopg://"):
@@ -27,10 +31,17 @@ def test_postgresql_storage_and_profile(
     schema = f"evabot_test_{uuid4().hex}"
     with base_engine.begin() as connection:
         connection.execute(CreateSchema(schema))
-    engine = base_engine.execution_options(schema_translate_map={None: schema})
+    engine = create_engine(
+        url,
+        hide_parameters=True,
+        connect_args={"connect_timeout": 5, "options": f"-csearch_path={schema}"},
+    )
     monkeypatch.setattr("app.db.create_engine", lambda *args, **kwargs: engine)
     try:
-        SQLModel.metadata.create_all(engine)
+        with engine.begin() as connection:
+            migration_config.attributes["connection"] = connection
+            command.upgrade(migration_config, "head")
+            assert compare_metadata(MigrationContext.configure(connection), SQLModel.metadata) == []
         with Session(engine) as session:
             seed_employees(session)
             seed_employees(session)
@@ -49,6 +60,7 @@ def test_postgresql_storage_and_profile(
             )
     finally:
         get_engine.cache_clear()
+        engine.dispose()
         with base_engine.begin() as connection:
             connection.execute(DropSchema(schema, cascade=True))
         base_engine.dispose()

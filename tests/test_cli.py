@@ -16,7 +16,7 @@ def test_seed_is_idempotent(engine: Engine) -> None:
         seed_employees(session)
         employees = session.exec(select(Employee)).all()
         assert len(employees) == 2
-        assert {employee.country_code for employee in employees} == {"GB", "IN"}
+        assert {employee.country_code for employee in employees} == {"GB", "IND"}
 
 
 @pytest.mark.parametrize("command", ["init-db", "seed", "token"])
@@ -43,7 +43,7 @@ def test_cli_commands(
         )
         assert claims["sub"] == "EMP002"
     else:
-        assert "created" in output or "seeded" in output
+        assert "migrations applied" in output or "seeded" in output
 
 
 def test_cli_refuses_unknown_employee(

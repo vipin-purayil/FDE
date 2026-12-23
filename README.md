@@ -1,8 +1,8 @@
-# EVABOT - Week 1 FastAPI
+# EVABOT - Week 2 FastAPI
 
-A small employee-profile API for the FDE Week 1 lab. Uses PostgreSQL for
-persistence, SQLModel for database access, Pydantic response contracts, and JWT
-bearer authentication.
+A versioned employee, policy and holiday API for the FDE lab. Uses PostgreSQL
+for persistence, SQLModel for database access, Pydantic response contracts,
+pagination and JWT bearer authentication.
 
 ## Scope
 
@@ -11,10 +11,13 @@ bearer authentication.
 | GET | `/` | Public | Preserves the original welcome response |
 | GET | `/health` | Public | Checks a database connection; returns 503 when unavailable |
 | GET | `/me/profile` | Bearer JWT | Returns only the employee identified by the verified token |
+| GET | `/policies` | Bearer JWT | Lists policies active for the employee's country |
+| GET | `/holidays` | Bearer JWT | Lists holidays for the employee's country |
+| POST | `/dev/token` | Development opt-in | Issues a token for an existing employee; disabled by default |
 
-This is the **Week 1 increment**, not the entire Phase 1 assessment.
-`/policies`, `/holidays`, Entra sign-in, persistent audit storage, and the full
-Phase 1 discovery/threat-model deliverables are not implemented.
+Policy and holiday routes accept `limit` (1-100) and `offset` (0 or greater).
+Holiday queries also accept an optional `year` from 2000 to 2100. Responses
+include `X-API-Version: 1` to identify the API version.
 
 ## Structure
 
@@ -25,12 +28,15 @@ app\
   core\security.py          JWT verification and local token creation
   core\http.py              Safe errors, request IDs and request logging
   models\employee.py        SQLModel database table
+  models\hr.py              HR catalog tables
   schemas\profile.py        Public Pydantic response contract
   repositories\employees.py Database queries and manager-name join
   services\profiles.py      Own-profile business logic
   db.py                     Engine and request-scoped sessions
   cli.py                    Table creation, synthetic seed and local tokens
   main.py                   Application setup and lifecycle
+migrations\                 Alembic schema revisions
+alembic.ini                 Alembic configuration
 tests\                      API, CLI and optional PostgreSQL integration tests
 main.py                     Compatible Uvicorn entry point
 ```
@@ -124,22 +130,67 @@ Start commands from the project directory so `.env` is found. The real `.env`
 is ignored by Git. There are deliberately no usable default credentials.
 Missing or invalid settings cause startup to fail rather than bypass security.
 
-## 5. Create tables and synthetic data
+## 5. Migrate the database and add synthetic data
+
+Alembic tracks schema changes in `alembic_version`. Make a backup before
+migrating an existing database; migration commands modify the database
+identified by `DATABASE_URL` in `.env`.
+
+### New, empty database
+
+Apply the migrations, then seed:
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.cli init-db
 .\.venv\Scripts\python.exe -m app.cli seed
 ```
 
+`init-db` applies pending migrations and can be run again safely.
+
+### Existing database created before Alembic
+
+Back up the database first. For an unversioned database containing either
+the original `employees` table alone or all five EVABOT tables, run:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.cli adopt-db
+```
+
+The command compares the existing tables with the baseline, records the
+matching revision, then applies pending migrations without recreating existing
+tables. It rejects partial table sets, schema differences, already-versioned
+databases, and later migration histories rather than guessing. Alembic's
+comparison cannot detect every database feature (for example, all triggers or
+check constraints); review customizations separately. If adoption is rejected,
+do not use `stamp` to bypass the mismatch: investigate the schema first.
+
+After adoption, run the `seed` command above if synthetic data is needed.
+Check the recorded revision with:
+
+```powershell
+.\.venv\Scripts\python.exe -m alembic current
+```
+
+For future schema changes, update the models, create a revision with
+`.\.venv\Scripts\python.exe -m alembic revision --autogenerate -m "describe change"`,
+review and adjust the generated migration, then run `init-db`. Autogeneration
+is a starting point, not a substitute for reviewing data preservation.
+
 The seed command is repeatable and does not overwrite existing employees:
 
 | Employee | Name | Country | Reporting manager |
 | --- | --- | --- | --- |
 | EMP001 | Alex Morgan | GB | None |
-| EMP002 | Priya Shah | IN | Alex Morgan |
+| EMP002 | Priya Shah | IND | Alex Morgan |
 
 All records are fictional and use `example.test` email addresses. No DOB,
 salary, government ID, or other confidential fields are stored.
+
+Country-code columns support up to three characters. India uses `IND` across
+employees, locations, policies and holidays; the existing UK code remains `GB`.
+Migration `0003_country_codes` widens these columns and converts existing `IN`
+values to `IND` without changing record IDs or other data. Use `init-db` to apply it
+to an already-versioned database. Resource codes such as `IN-HOLIDAY` are unchanged.
 
 In the `evabot` DBeaver connection, refresh **Schemas -> public -> Tables** and run:
 
@@ -150,7 +201,6 @@ ORDER BY employee_id;
 ```
 
 `manager_id` exists only in storage; it is never part of the public profile.
-`init-db` creates missing tables only; it is not a migration tool.
 
 ## 6. Run and try the API
 
@@ -174,6 +224,30 @@ Invoke-RestMethod http://127.0.0.1:8000/me/profile -Headers $headers
 For Swagger UI, click **Authorize** and paste just the token, without the
 `Bearer ` prefix.
 
+### Generate tokens in Swagger (local development and reviewers)
+
+After configuring your local database and JWT secret, migrating and seeding,
+set `ENABLE_DEV_TOKEN_ENDPOINT=true` in your local `.env`. Restart the server
+to load the setting. Keep the server bound to `127.0.0.1`.
+
+In Swagger, open **Development only -> POST /dev/token**, click **Try it out**,
+and submit:
+
+```json
+{"employee_id": "EMP001"}
+```
+
+Copy `access_token` from the response into **Authorize**. Use `EMP002` to test
+the India employee instead. The response also includes `token_type: "bearer"`
+and `expires_in` in seconds. Unknown employees return 404; invalid input returns
+422. When disabled, the endpoint returns 404 but remains documented in Swagger.
+
+Reviewers use their own local `.env`, database and generated signing secret;
+no shared credentials or code changes are needed. This endpoint requires no
+password and lets **any caller impersonate an existing employee**. It is not
+real authentication. Never enable it on a deployed or network-shared server.
+Set `ENABLE_DEV_TOKEN_ENDPOINT=false` when finished. The CLI remains available.
+
 Expected profile:
 
 ```json
@@ -183,7 +257,7 @@ Expected profile:
   "email": "priya.shah@example.test",
   "job_title": "Software Engineer",
   "department": "Engineering",
-  "country_code": "IN",
+  "country_code": "IND",
   "location": "Bengaluru",
   "reporting_manager": "Alex Morgan"
 }
@@ -226,13 +300,14 @@ Example:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest
-.\.venv\Scripts\python.exe -m ruff check app tests main.py
-.\.venv\Scripts\python.exe -m ruff format --check app tests main.py
+.\.venv\Scripts\python.exe -m ruff check app tests migrations main.py
+.\.venv\Scripts\python.exe -m ruff format --check app tests migrations main.py
 ```
 
 The default tests use isolated temporary SQLite files, never the configured
-application database. They exercise the real HTTP routes, sessions, repository,
-manager join, service, seed and token CLI. They check exact response fields,
+application database. They exercise Alembic migrations and adoption, the real
+HTTP routes, sessions, repository, manager join, service, seed and token CLI.
+They check exact response fields,
 own-profile authorization, invalid tokens, safe failure responses, and log privacy.
 Pytest enforces **at least 80% application coverage**.
 

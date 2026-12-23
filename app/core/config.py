@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     jwt_issuer: str = Field(default="evabot-local", min_length=1)
     jwt_audience: str = Field(default="evabot-api", min_length=1)
     token_expire_minutes: int = Field(default=30, ge=1, le=60)
+    enable_dev_token_endpoint: bool = False
 
     @field_validator("database_url")
     @classmethod
